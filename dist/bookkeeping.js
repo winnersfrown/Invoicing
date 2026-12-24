@@ -227,7 +227,11 @@ export function journalPanel(api, invoice, editable) {
       const recoverable = h('input', { type: 'checkbox', checked: !!entry.snapshot.recoverable });
       const taxed = j.rows.length > j.choices.length + 1;
       const invalidate =
-        editable && senior && stale && entry.status === 'Approved' && (!delivery || delivery.status === 'Failed');
+        (editable || invoice.status === 'superseded') &&
+        senior &&
+        stale &&
+        entry.status === 'Approved' &&
+        (!delivery || delivery.status === 'Failed');
       const blocked = j.flags.some((f) => f.blocks);
       if (invalidate) {
         reason.placeholder = 'Enter the reason for withdrawing approval';
@@ -285,7 +289,11 @@ export function journalPanel(api, invoice, editable) {
         (invalidate || draft || (entry.status === 'Pending Approval' && canDecide && !stale && editable)) && reason,
         entry.status === 'Approved' &&
           !delivery &&
-          h('p', {}, 'Simulations send no data and leave the approved journal available for export.'),
+          h(
+            'p',
+            {},
+            'Simulations only check local mapping for positive, tax-free bills. They do not confirm provider acceptance or consume the export.',
+          ),
         delivery && h('p', {}, [delivery.destination, delivery.status, delivery.receipt].filter(Boolean).join(' · ')),
         controls,
       );

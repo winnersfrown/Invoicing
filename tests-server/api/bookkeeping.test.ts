@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { setup, invoiceBody, poBody, type Env } from './helpers.ts';
 import { asUser, loadInvoice } from '../../server/db/index.ts';
 import { classify, draft, recommend, ready, type Account } from '../../server/books/engine.ts';
-import { bill, csv } from '../../server/books/adapters.ts';
-import { deliver, reserve } from '../../server/books/service.ts';
+import { bill, csv, simulate } from '../../server/books/adapters.ts';
+import { deliver, reserve, journal } from '../../server/books/service.ts';
 import { postTestBill, validCallback } from '../../server/books/sandbox.ts';
 let env: Env;
 beforeAll(async () => {
@@ -205,6 +205,18 @@ it('checks OAuth state and company, refuses non-demo Xero and verifies sandbox r
   expect(validCallback(callback, 'abc', m)).toBe(false);
   const qb = { ...m, provider: 'quickbooks' as const, tenant: '12345', accounts: { '6100': '45', '2000': '20' } };
   expect(validCallback(callback, 'xyz', qb)).toBe(false);
+  for (const target of [m, qb]) {
+    for (const amount of [0, -1]) {
+      const invalid = structuredClone(j);
+      invalid.rows[0].debit = amount;
+      expect(() => simulate(target.provider, invalid)).toThrow(/positive bill/);
+      await expect(
+        postTestBill(target, invalid, 'token', key, async () => {
+          throw Error('Unexpected HTTP');
+        }),
+      ).rejects.toThrow(/positive bill/);
+    }
+  }
   const fake =
     (demo: boolean): typeof fetch =>
     async (url, options) => {
@@ -287,7 +299,7 @@ it.each(['Reserved', 'Unknown', 'Exported'])('protects a %s delivery against sta
     "insert into book_exports(organization_id,invoice_id,destination,actor,status) values($1,$2,'xero',$3,$4)",
     [org.id, id, senior, status],
   );
-  await env.db.query('update invoices set subtotal=null where id=$1', [id]);
+  await env.db.query("update invoices set status='superseded' where id=$1", [id]);
   expect((await post('invalidate', 3, senior, { note: 'cannot release' })).status).toBe(409);
 });
 it('keeps simulations separate, survives an interrupted CSV download and checks retrieval and replay grants', async () => {
@@ -351,6 +363,15 @@ it('requires configured tax and positive confirmation, even with notes', async (
     await send('save', 2, { ...values, recoverable: true });
     expect((await send('submit', 3)).status).toBe(configured ? 200 : 409);
     expect((await send('approve', 4, {}, org.secondReviewer)).status).toBe(configured ? 200 : 409);
+    if (configured) {
+      for (const destination of ['mock-quickbooks', 'mock-xero']) {
+        const result = await send('export', 5, { destination }, org.secondReviewer);
+        expect(result.status).toBe(409);
+        expect(result.body.error.message).toContain('tax-free');
+      }
+      expect(await env.db.query('select * from book_simulations where organization_id=$1', [org.id])).toHaveLength(0);
+      expect((await send('export', 5, { destination: 'csv' }, org.secondReviewer)).status).toBe(200);
+    }
   }
 });
 it('clears verification after chart edits and refuses unverified posting or export', async () => {
@@ -374,4 +395,93 @@ it('serializes competing approvals and exports with fresh request keys', async (
     expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
   }
   expect(await env.db.query('select * from book_exports where organization_id=$1', [org.id])).toHaveLength(1);
+});
+
+it('releases superseded keys only with a committed senior audit, then requires independent replacement approval', async () => {
+  const { org, id, user, senior, post, get } = await approved();
+  const original = (await loadInvoice(env.db, org.id, id))!;
+  const replacement = await env.call('POST', '/api/invoices', {
+    user,
+    body: invoiceBody(
+      {
+        lines: [{ ...poBody().lines[0], description: 'Printer toner' }],
+        subtotal: '480.00',
+        total_amount: '480.00',
+        invoice_date: '2026-11-02',
+      },
+      { supersedes_invoice_id: id },
+    ),
+  });
+  expect(replacement.status).toBe(201);
+  const path = '/api/invoices/' + replacement.body.data.id + '/bookkeeping';
+  const send = (action: string, revision: number, who = user) =>
+    env.call('POST', path, { user: who, body: { action, revision } });
+  expect((await send('prepare', 0)).status).toBe(200);
+  expect((await send('submit', 1)).status).toBe(409);
+  expect((await post('prepare', 3)).status).toBe(409);
+  const reason = { note: 'Reissued invoice' };
+  await env.db.query('delete from book_approvers where organization_id=$1 and user_id=$2', [org.id, user]);
+  expect((await post('invalidate', 3, user, reason)).status).toBe(403);
+  // Simulate an internal actor mismatch after the journal update. The transaction must roll back.
+  await expect(
+    env.db.transaction((tx) =>
+      asUser(tx, user, () =>
+        journal(
+          tx,
+          { orgId: org.id, userId: senior, role: 'reviewer' },
+          id,
+          env.storage,
+          { action: 'invalidate', revision: 3, ...reason },
+          true,
+        ),
+      ),
+    ),
+  ).rejects.toThrow(/actor/);
+  expect(await get()).toMatchObject({
+    status: 'Approved',
+    document_key: original.document_sha256,
+    business_key: expect.any(String),
+  });
+  expect((await post('invalidate', 3, senior, reason)).status).toBe(200);
+  expect(await get()).toMatchObject({ status: 'Rejected', business_key: null, document_key: null });
+  const events = await env.db.query(
+    "select actor_id,previous_state from audit_events where organization_id=$1 and target_id=$2 and event_type='journal.invalidate'",
+    [org.id, id],
+  );
+  expect(events).toMatchObject([{ actor_id: senior, previous_state: { approved_by: senior, status: 'Approved' } }]);
+  expect((await send('prepare', 1)).status).toBe(200);
+  expect((await send('submit', 2)).status).toBe(200);
+  await env.db.query('insert into book_approvers values ($1,$2)', [org.id, user]);
+  expect((await send('approve', 3)).status).toBe(403);
+  expect((await send('approve', 3, senior)).status).toBe(200);
+});
+
+it('denies forged journal events, actor impersonation and cross-organization audit writes', async () => {
+  const a = await env.newOrg(),
+    b = await env.newOrg();
+  const insert = (org: string, actor: string, event: string, target: string, type = 'user') =>
+    env.db.transaction((tx) =>
+      asUser(tx, a.reviewer, () =>
+        tx.query(
+          'insert into audit_events(organization_id,actor_type,actor_id,event_type,target_type,target_id) values ($1,$2,$3,$4,$5,$6)',
+          [org, type, actor, event, target, randomUUID()],
+        ),
+      ),
+    );
+  for (const attempt of [
+    () => insert(a.id, a.reviewer, 'journal.approve', 'invoice'),
+    () => insert(a.id, a.reviewer, 'invoice.created', 'journal'),
+    () => insert(a.id, a.secondReviewer, 'invoice.created', 'invoice'),
+    () => insert(a.id, a.reviewer, 'invoice.created', 'invoice', 'system'),
+    () => insert(b.id, a.reviewer, 'invoice.created', 'invoice'),
+  ])
+    await expect(attempt()).rejects.toThrow(/row-level security/);
+  await insert(a.id, a.reviewer, 'invoice.created', 'invoice');
+});
+
+it('refuses withdrawal after a real CSV export even when superseded', async () => {
+  const { id, post, senior } = await approved();
+  expect((await post('export', 3, senior, { destination: 'csv' })).status).toBe(200);
+  await env.db.query("update invoices set status='superseded' where id=$1", [id]);
+  expect((await post('invalidate', 4, senior, { note: 'reissue' })).status).toBe(409);
 });

@@ -28,6 +28,18 @@ export function csv(j: Journal) {
 export type Provider = 'quickbooks' | 'xero';
 export type Mapping = { accounts: Record<string, string>; contact: string; currency: string };
 export function bill(provider: Provider, j: Journal, m: Mapping) {
+  // Shared by local simulations and both sandbox providers. CSV is independent.
+  if (j.rows.length !== j.choices.length + 1)
+    fail('conflict', 'QuickBooks and Xero support tax-free bills only in this pilot. Use CSV for tax entries.');
+  const payableRow = j.rows.at(-1);
+  if (
+    !j.choices.length ||
+    !payableRow ||
+    payableRow.credit <= 0 ||
+    payableRow.debit !== 0 ||
+    j.rows.slice(0, -1).some((r) => r.debit <= 0 || r.credit !== 0)
+  )
+    fail('conflict', 'QuickBooks and Xero require positive bill lines and one payable credit. Use CSV instead.');
   const map = (code: string | null) => {
     if (!code || !Object.hasOwn(m.accounts, code) || !m.accounts[code]?.trim())
       return fail('conflict', 'Missing account mapping.');

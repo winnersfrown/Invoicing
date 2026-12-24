@@ -1,7 +1,7 @@
 import type { Storage } from '../services/storage.ts';
 import { z } from 'zod';
 import { loadInvoice, loadPurchaseOrder, type Db, type Invoice } from '../db/index.ts';
-import { audit } from '../services/audit.ts';
+import { audit as appendAudit } from '../services/audit.ts';
 import type { Caller } from '../services/auth.ts';
 import { canonical, fail, notFound, sha256 } from '../services/util.ts';
 import { duplicateCandidates } from '../services/duplicates.ts';
@@ -51,6 +51,19 @@ const chart = (tx: Db, org: string) =>
 const digest = (v: unknown) => sha256(canonical(v));
 const conflict = (message: string) => fail('conflict', message);
 const actor = (c: Caller) => ({ type: 'user' as const, id: c.userId });
+
+// Journal events are server-only. Check the authenticated claims and membership
+// before using the transaction's server role, including on the operator path.
+async function audit(tx: Db, event: Parameters<typeof appendAudit>[1]) {
+  const [identity] = await tx.query('select auth.uid()::text as uid, public.current_role_in($1) as role', [
+    event.orgId,
+  ]);
+  if (event.actor.type !== 'user' || !identity?.uid || event.actor.id !== identity.uid || identity.role !== 'reviewer')
+    fail('forbidden', 'Journal actor must match the authenticated reviewer.');
+  await tx.query('reset role');
+  await appendAudit(tx, event);
+  await tx.query('set local role authenticated');
+}
 
 // Only fixed, scoped SQL in this module runs with server write privileges.
 // The surrounding router transaction rolls back on any error.
@@ -220,7 +233,9 @@ export async function journal(tx: Db, c: Caller, id: string, storage: Storage, b
     });
     return { status: 'CSV retrieved', revision: req.revision, file: record.csv_file };
   }
-  if (inv.archived_at || ['rejected', 'superseded'].includes(inv.status)) conflict('Invoice is inactive.');
+  const supersededRecovery = inv.status === 'superseded' && req.action === 'invalidate';
+  if (!supersededRecovery && (inv.archived_at || ['rejected', 'superseded'].includes(inv.status)))
+    conflict('Invoice is inactive.');
   const rev = req.revision + 1;
   let next: Entry;
   let file: string | undefined;

@@ -123,15 +123,11 @@ export async function preflight(m: Config, token: string, http = fetch) {
     throw Error('Requires matching Xero demo company');
 }
 function mapped(j: Journal, m: Config) {
-  if (
-    j.supplier !== m.supplier ||
-    j.rows.length !== j.choices.length + 1 ||
-    j.rows.some((r) => r.debit + r.credit <= 0)
-  )
-    throw Error('Sandbox bills require verified supplier and positive tax-free line items');
+  if (j.supplier !== m.supplier) throw Error('Verify sandbox supplier mapping.');
   return bill(m.provider, j, m);
 }
 export async function postTestBill(m: Config, j: Journal, token: string, key: string, http = fetch): Promise<Outcome> {
+  const payload = mapped(j, m);
   const isXero = m.provider === 'xero';
   await preflight(m, token, http);
   const path = isXero
@@ -148,7 +144,7 @@ export async function postTestBill(m: Config, j: Journal, token: string, key: st
     headers,
     redirect: 'error',
     signal: AbortSignal.timeout(15000),
-    body: JSON.stringify(mapped(j, m)),
+    body: JSON.stringify(payload),
   });
   if ([401, 429].includes(response.status)) return { status: 'Failed' };
   if (!response.ok) return { status: 'Unknown' };

@@ -225,7 +225,8 @@ try {
       assert.equal((await send('submit', 5)).status, 200);
       assert.equal((await send('approve', 6, senior)).status, 200);
       const destination = ['csv', 'mock-xero', 'mock-quickbooks'][scores.cases % 3];
-      if (destination !== 'csv') assert.equal((await send('export', 7, senior, { destination })).status, 200);
+      if (destination !== 'csv')
+        assert.equal((await send('export', 7, senior, { destination })).status, rate ? 409 : 200);
       assert.equal((await send('export', 7, senior, { destination: 'csv' })).status, 200);
       scores.exports++;
       const repeat = await send('export', 8, senior, { destination: 'csv' });
