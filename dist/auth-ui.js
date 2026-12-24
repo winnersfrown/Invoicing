@@ -84,7 +84,9 @@ function openAuth(signup = false, expired = false) {
   const error = h('p', {class: 'ocr-error', role: 'alert'});
   const submit = h('button', {type: 'submit', class: 'button primary'}, signup ? 'Create account' : 'Sign in');
   const fields = config.mode === 'dev'
-    ? [h('p', {}, 'Use the local test reviewer to open the sample workspace.')]
+    ? [h('p', {}, 'Use a local test account to open the sample workspace.'),
+      config.dev_users.length > 1 && h('select', {name:'tester', 'aria-label':'Local test account'},
+        config.dev_users.map(u => h('option', {value:u.token}, u.label)))]
     : [h('label', {}, 'Email', h('input', {name: 'email', type: 'email', autocomplete: 'username', required: true})),
       h('label', {}, signup ? 'Password (8 or more characters)' : 'Password',
         h('input', {name: 'password', type: 'password', autocomplete: signup ? 'new-password' : 'current-password', required: true, ...(signup && {minlength: '8'})}))];
@@ -114,7 +116,7 @@ function openAuth(signup = false, expired = false) {
     error.textContent = '';
     try {
       if (config.mode === 'dev') {
-        const [u] = config.dev_users;
+        const u = config.dev_users.find(x => x.token === new FormData(form).get('tester')) ?? config.dev_users[0];
         sessionStorage.setItem(DEV_KEY, JSON.stringify(u));
         dialog.close();
         enter(u);

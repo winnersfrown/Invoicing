@@ -1,3 +1,4 @@
+import {journalPanel} from './bookkeeping.js';
 import {lineReviewReasons} from './extraction-validation.js';
 import {percentageCents,toCents} from './arithmetic.js';
 // Server-backed inbox, invoice detail, evidence viewer and resolution controls (signed-in mode only).
@@ -75,6 +76,7 @@ export function extractedInvoice({method, read, final, sourceText = null}) {
   for(const field of ['shipping','discount']) {
     if (final?.[field]!=null) supportLabels[field]={...supportLabels[field],reviewedValue:toMoneyString(final[field])};
   }
+  if(Number.isFinite(final?.taxRate)) supportLabels.taxRate={reviewedValue:final.taxRate};
   if(final?.taxInclusive===true) supportLabels.taxInclusive={reviewedValue:true};
   // Signed adjustments (charges, discounts, credits, payments) replace the single shipping/discount pair for server checks.
   if(Array.isArray(final?.adjustments)) supportLabels.adjustments={reviewedValue:final.adjustments.map(a=>({kind:a.kind,cents:Number.isSafeInteger(a.cents)?a.cents:null,appliesTo:a.appliesTo||'total'}))};
@@ -598,6 +600,7 @@ export function createServerInbox({api, root, onDetailClosed}) {
           archived && h('span', {class: 'status'}, `Archived ${when(inv.archived_at)}`), managementButton(lifecycle)),
         h('div', {class: 'pair-documents', 'data-ev': 'matching', tabindex: '-1'}, invoiceCard, poCard), evidenceBox,
         sections.length ? sections : h('p', {class: 'check ok'}, 'No open findings.'),
+        journalPanel(api, inv, editable),
         groups.has('Validation history') && h('details', {}, h('summary', {}, 'Validation history'), groups.get('Validation history')),
         h('details', {'data-ev': 'invoice-history', tabindex: '-1'}, h('summary', {}, 'Invoice management history'),
           management.length ? management.map(event => h('div', {class: 'activity-item'},

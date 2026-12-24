@@ -1,5 +1,6 @@
 // One router for every path in ROUTES. Handlers are thin: authenticate, check role, validate with Zod, call a service.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { journal, overview } from '../books/service.ts';
 import { ZodError } from 'zod';
 import {
   CreateInvoiceRequest, CreatePurchaseOrderRequest, DraftMessageRequest, IdempotencyKey, ResolveRequest, ReviewInvoiceFieldsRequest, ReviewLineMatchRequest, ROUTES, UnlinkPurchaseOrderRequest,
@@ -40,6 +41,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const user = (c: Ctx) => ({ orgId: c.caller.orgId, userId: c.caller.userId });
 
 const HANDLERS: Record<Exclude<RouteKey, 'POST /api/jobs/run' | 'GET /api/jobs/run' | 'GET /api/config' | 'POST /api/workspace'>, (c: Ctx) => Promise<Result>> = {
+  'GET /api/bookkeeping': async c => ({data:await overview(c.tx,c.caller)}),
+  'GET /api/invoices/:id/bookkeeping': async c => ({data:await journal(c.tx,c.caller,c.id,c.deps.storage)}),
+  'POST /api/invoices/:id/bookkeeping': async c => ({data:await journal(c.tx,c.caller,c.id,c.deps.storage,c.body,true)}),
   'POST /api/invoices': async (c) => {
     const id = await createInvoice(c.tx, user(c), CreateInvoiceRequest.parse(c.body), c.deps.storage);
     return { status: 201, data: await getInvoiceDto(c.tx, c.caller.orgId, id) };
@@ -187,6 +191,10 @@ export function createRouter(deps: Deps) {
               'select user_id, response, status_code from idempotency_keys where organization_id = $1 and key = $2 and endpoint = $3', [c.orgId, idemKey.data, endpoint]);
             if (prior) {
               if (prior.user_id !== c.userId || prior.response.request_hash !== requestHash) fail('conflict', 'This Idempotency-Key was already used for a different request.');
+              // Recheck the capability before returning any previously generated journal file.
+              if (key === 'POST /api/invoices/:id/bookkeeping' && prior.response.body?.data?.file &&
+                  !(await tx.query('select 1 from book_approvers where organization_id=$1 and user_id=$2',[c.orgId,c.userId])).length)
+                fail('forbidden','Export permission required.');
               replayed = true;
               return { status: prior.status_code, body: prior.response.body };
             }
