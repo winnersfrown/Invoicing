@@ -1,10 +1,12 @@
 import {ACTION_TEXT, fill, formatMoney, h} from './investigation-ui.js';
 import {createServerInbox, warningPresentation} from './server-inbox.js';
 
+import {booksPage} from './bookkeeping.js';
 const SECTIONS = [
   ['inbox', 'Invoice Inbox', '▤'],
   ['orders', 'Purchase Orders', '▧'],
   ['discrepancies', 'Discrepancy Review', '!'],
+  ['bookkeeping', 'Bookkeeping', '▥'],
   ['activity', 'Activity History', '◷'],
   ['tutorial', 'Tutorial', '?'],
 ];
@@ -43,6 +45,8 @@ export function createWorkspace({api, root, nav, breadcrumb, restoreSection = fa
   let tutorialStep = 0;
   const inbox = createServerInbox({api, root: inboxHost, onDetailClosed: () => reloadView?.()});
 
+  const ledger = {tab: 0};
+  const bookkeeping = () => booksPage(api, (id, target) => inbox.openDetail(id, target), ledger);
   const links = SECTIONS.map(([key, label, icon]) =>
     h('button', {type: 'button', class: 'nav', onclick: () => navigate(key, true)},
       h('span', {class: 'workspace-nav-icon', 'aria-hidden': 'true'}, icon), label));
@@ -92,7 +96,7 @@ export function createWorkspace({api, root, nav, breadcrumb, restoreSection = fa
     if (page !== activeView) return;
     fill(body, h('p', {class: 'workspace-empty', role: 'status'}, 'Loading workspace records…'));
     try {
-      const content = await ({orders, discrepancies, tutorial, activity})[key]();
+      const content = await ({orders, discrepancies, tutorial, activity, bookkeeping})[key]();
       if (page === activeView) fill(body, content);
     } catch (error) {
       if (page === activeView) fill(body, h('div', {class: 'workspace-empty'}, h('p', {role: 'alert'}, error.message),

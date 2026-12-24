@@ -110,3 +110,15 @@ body:has(#tutorial[open]) { overflow: hidden; }
   #workspace-nav .nav{font-size:13px;line-height:1.3}
   .workspace-event{align-items:flex-start;flex-wrap:wrap}
 }
+
+.book-tabs{flex-wrap:wrap;gap:10px}
+.book-hint{padding:0 24px 12px;color:#506361}
+.book-journal{margin:22px 0;padding:18px;border:1px solid var(--line);border-radius:14px}
+.book-journal h3{margin:0;font-size:17px}
+.book-journal p{font-size:14px;overflow-wrap:anywhere}
+.book-journal td{vertical-align:top;white-space:normal;overflow-wrap:anywhere;min-width:95px}
+.book-journal tr:last-child{font-weight:700;background:#f5f9f7}
+.book-journal select,.book-journal textarea{font:inherit;color:inherit;background:white;border:1px solid #bed1ca;border-radius:7px;padding:9px;max-width:240px}
+.book-journal textarea{display:block;width:100%;max-width:100%;margin:14px 0}
+.book-why{min-width:190px;line-height:1.5}
+.book-why strong{color:var(--green)}

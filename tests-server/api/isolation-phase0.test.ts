@@ -44,7 +44,7 @@ describe('route coverage', () => {
     expect(userRoutes.filter((r) => r.startsWith('POST')).sort()).toEqual([...COVERED_CREATES, ...mutatingIdRoutes].sort());
     expect([...mutatingIdRoutes].sort()).toEqual([
       'POST /api/discrepancies/:id/draft-message', 'POST /api/discrepancies/:id/investigate', 'POST /api/discrepancies/:id/resolve',
-      'POST /api/invoices/:id/archive', 'POST /api/invoices/:id/process', 'POST /api/invoices/:id/restore',
+      'POST /api/invoices/:id/archive', 'POST /api/invoices/:id/bookkeeping', 'POST /api/invoices/:id/process', 'POST /api/invoices/:id/restore',
       'POST /api/invoices/:id/review-fields', 'POST /api/invoices/:id/review-line-match', 'POST /api/invoices/:id/unlink-purchase-order',
     ]);
   });

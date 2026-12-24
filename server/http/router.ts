@@ -1,5 +1,6 @@
 // One router for every path in ROUTES. Handlers are thin: authenticate, check role, validate with Zod, call a service.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { journal, overview } from '../books/service.ts';
 import { ZodError } from 'zod';
 import {
   CreateInvoiceRequest, CreatePurchaseOrderRequest, DraftMessageRequest, IdempotencyKey, ResolveRequest, ReviewInvoiceFieldsRequest, ReviewLineMatchRequest, ROUTES, UnlinkPurchaseOrderRequest,
@@ -40,6 +41,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const user = (c: Ctx) => ({ orgId: c.caller.orgId, userId: c.caller.userId });
 
 const HANDLERS: Record<Exclude<RouteKey, 'POST /api/jobs/run' | 'GET /api/jobs/run' | 'GET /api/config' | 'POST /api/workspace'>, (c: Ctx) => Promise<Result>> = {
+  'GET /api/bookkeeping': async c => ({data:await overview(c.tx,c.caller)}),
+  'GET /api/invoices/:id/bookkeeping': async c => ({data:await journal(c.tx,c.caller,c.id,c.deps.storage)}),
+  'POST /api/invoices/:id/bookkeeping': async c => ({data:await journal(c.tx,c.caller,c.id,c.deps.storage,c.body,true)}),
   'POST /api/invoices': async (c) => {
     const id = await createInvoice(c.tx, user(c), CreateInvoiceRequest.parse(c.body), c.deps.storage);
     return { status: 201, data: await getInvoiceDto(c.tx, c.caller.orgId, id) };

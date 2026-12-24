@@ -285,6 +285,9 @@ export const IdempotencyKey = z.string().min(8).max(128).regex(/^[A-Za-z0-9._:-]
 
 // Financial routes require Reviewer membership. Organisation always comes from that membership.
 export const ROUTES = {
+  'GET /api/bookkeeping': 'reviewer',
+  'GET /api/invoices/:id/bookkeeping': 'reviewer',
+  'POST /api/invoices/:id/bookkeeping': 'reviewer',
   'POST /api/invoices': 'reviewer',
   'GET /api/invoices': 'reviewer',
   'GET /api/invoices/archived': 'reviewer',

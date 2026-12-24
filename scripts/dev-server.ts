@@ -34,7 +34,9 @@ export async function startDevServer(o: { port?: number; env?: Record<string, st
 
   const [org] = await db.query<{ id: string }>(`insert into organizations (name) values ('Dev Org') returning id`);
   const users = [{ label: 'Dev reviewer', role: 'reviewer' as const, token: 'dev-reviewer', id: randomUUID() }];
+  if (env.BOOKS_DEMO === 'true') users.push({ label: 'Dev senior', role: 'reviewer', token: 'dev-senior', id: randomUUID() });
   for (const u of users) await db.query('insert into organization_memberships (user_id, organization_id, role) values ($1, $2, $3)', [u.id, org.id, u.role]);
+  if (users[1]) await db.query('insert into book_approvers (organization_id,user_id) values ($1,$2)', [org.id, users[1].id]);
   const byToken = new Map(users.map((u) => [u.token, u.id]));
 
   const pending = new Set<Promise<unknown>>();

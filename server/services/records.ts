@@ -154,7 +154,7 @@ export async function listWorkspaceActivity(db: Db, orgId: string, before: strin
     left join discrepancies d on d.organization_id = a.organization_id and d.id::text =
       case when a.target_type = 'discrepancy' then a.target_id else a.related_discrepancy end
     left join invoices i on i.organization_id = a.organization_id and
-      (i.id = d.invoice_id or (a.target_type = 'invoice' and i.id::text = a.target_id))
+      (i.id = d.invoice_id or (a.target_type in ('invoice','journal') and i.id::text = a.target_id))
     left join purchase_orders p on p.organization_id = a.organization_id and a.target_type = 'purchase_order' and p.id::text = a.target_id
     left join resolution_actions r on r.organization_id = a.organization_id and a.target_type = 'resolution_action' and r.id::text = a.target_id
     order by a.id desc`, [orgId, before]);
