@@ -1,3 +1,4 @@
+import { demoChart } from '../db/demo-chart.ts';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { setup, invoiceBody, poBody, type Env } from './helpers.ts';
@@ -14,6 +15,7 @@ afterAll(async () => env?.close());
 
 async function fixture(changes = {}, grant = true) {
   const org = await env.newOrg();
+  await demoChart(env.db, org.id);
   const { reviewer: user, secondReviewer: senior } = org;
   if (grant) await env.db.query('insert into book_approvers values ($1,$2),($1,$3)', [org.id, senior, user]);
   const data = poBody();
@@ -83,6 +85,8 @@ it('keeps grants and financial records isolated including direct database writes
   for (const sql of [
     "update book_entries set status='Approved'",
     'delete from book_exports',
+    'select csv_file from book_exports',
+    'delete from book_simulations',
     'update book_accounts set active=false',
     `insert into book_approvers values ('${org.id}','${senior}')`,
   ])
@@ -230,4 +234,144 @@ it('requires an intact source document at decision time', async () => {
   const inv = (await loadInvoice(env.db, org.id, id))!;
   env.storage.objects.delete(inv.document_storage_path);
   expect((await post('approve', 2, senior)).status).toBe(409);
+});
+
+it('warns strictly above ten percent, never for missing prices, zero, decreases or the boundary', async () => {
+  const { org, id } = await fixture();
+  const inv = (await loadInvoice(env.db, org.id, id))!;
+  const prior = {
+    supplier: inv.supplier_name_raw!,
+    number: 'OLD',
+    currency: 'USD',
+    description: 'Printer toner',
+    account: '6100',
+    price: 1000,
+  };
+  for (const cents of [990, 1000, 1099, 1100, 1101]) {
+    inv.lines[0].unit_price = cents;
+    expect(!!recommend(inv, [], [prior])[0].priceAlert).toBe(cents > 1100);
+  }
+  expect(recommend(inv, [], [])[0].priceAlert).toBeNull();
+  expect(recommend(inv, [], [{ ...prior, price: 0 }])[0].priceAlert).toBeNull();
+});
+
+async function approved() {
+  const f = await fixture();
+  expect((await f.post('submit', 1)).status).toBe(200);
+  expect((await f.post('approve', 2, f.senior)).status).toBe(200);
+  return f;
+}
+it('withdraws only stale approvals, preserves decisions and requires another independent decision', async () => {
+  const { org, id, post, user, senior, get } = await approved();
+  const withdraw = () => post('invalidate', 3, senior, { note: 'Correct source' });
+  expect((await withdraw()).status).toBe(409);
+  await env.db.query("update invoices set invoice_date='2026-10-28' where id=$1", [id]);
+  await env.db.query('delete from book_approvers where organization_id=$1 and user_id=$2', [org.id, user]);
+  expect((await post('invalidate', 3, user, { note: 'withdraw' })).status).toBe(403);
+  expect((await withdraw()).status).toBe(200);
+  expect((await get()).approved_by).toBeNull();
+  expect((await post('prepare', 4)).status).toBe(200);
+  expect((await post('export', 5, senior, { destination: 'csv' })).status).toBe(409);
+  await post('submit', 5);
+  expect((await post('approve', 6, user)).status).toBe(403);
+  expect((await post('approve', 6, senior)).status).toBe(200);
+  const events = await env.db.query(
+    "select previous_state from audit_events where organization_id=$1 and event_type='journal.invalidate'",
+    [org.id],
+  );
+  expect(events[0].previous_state).toMatchObject({ approved_by: senior, revision: 3, status: 'Approved' });
+});
+it.each(['Reserved', 'Unknown', 'Exported'])('protects a %s delivery against stale invalidation', async (status) => {
+  const { org, id, post, senior } = await approved();
+  await env.db.query(
+    "insert into book_exports(organization_id,invoice_id,destination,actor,status) values($1,$2,'xero',$3,$4)",
+    [org.id, id, senior, status],
+  );
+  await env.db.query('update invoices set subtotal=null where id=$1', [id]);
+  expect((await post('invalidate', 3, senior, { note: 'cannot release' })).status).toBe(409);
+});
+it('keeps simulations separate, survives an interrupted CSV download and checks retrieval and replay grants', async () => {
+  const { org, id, post, senior, user, get, path } = await approved();
+  for (const destination of ['mock-xero', 'mock-quickbooks'])
+    expect((await post('export', 3, senior, { destination })).status).toBe(200);
+  expect((await get()).status).toBe('Approved');
+  const other = await env.newOrg();
+  const list = async (who: string) => (await env.call('GET', '/api/bookkeeping', { user: who })).body.data;
+  expect((await list(user)).simulations).toHaveLength(2);
+  expect((await list(other.reviewer)).simulations).toEqual([]);
+  expect((await list(other.reviewer)).chart).toEqual([]);
+  const key = randomUUID();
+  const send = () => post('export', 3, senior, { destination: 'csv' }, key);
+  expect((await send()).status).toBe(200); // discard response like a lost download
+  await env.db.query("update invoices set invoice_number='CHANGED' where id=$1", [id]);
+  for (let i = 0; i < 2; i++) {
+    const r = await post('download', 4, senior);
+    expect(r.body.data.file).toContain('INV-2001');
+    expect(r.body.data.file).not.toContain('CHANGED');
+  }
+  expect(await env.db.query('select * from book_exports where organization_id=$1', [org.id])).toHaveLength(1);
+  expect(
+    await env.db.query("select * from audit_events where organization_id=$1 and event_type='journal.download'", [
+      org.id,
+    ]),
+  ).toHaveLength(2);
+  expect(
+    (await env.call('POST', path, { user: other.reviewer, body: { action: 'download', revision: 4 } })).status,
+  ).toBe(404);
+  await env.db.query('delete from book_approvers where organization_id=$1', [org.id]);
+  expect((await post('download', 4, senior)).status).toBe(403);
+  expect((await send()).status).toBe(403);
+});
+it('requires configured tax and positive confirmation, even with notes', async () => {
+  for (const configured of [false, true]) {
+    const org = await env.newOrg(),
+      user = org.reviewer;
+    await demoChart(env.db, org.id);
+    await env.db.query('insert into book_approvers values ($1,$2)', [org.id, org.secondReviewer]);
+    if (!configured) {
+      await env.db.query("update book_accounts set tax_treatment=null where organization_id=$1 and kind='tax'", [
+        org.id,
+      ]);
+      await env.db.query('update book_accounts set verified_at=now() where organization_id=$1', [org.id]);
+    }
+    const data = poBody({ tax_amount: '48.00', total_amount: '528.00' });
+    data.lines[0].description = 'Printer toner';
+    await env.call('POST', '/api/purchase-orders', { user, body: data });
+    const inv = await env.call('POST', '/api/invoices', {
+      user,
+      body: invoiceBody({ lines: data.lines, subtotal: '480.00', tax_amount: '48.00', total_amount: '528.00' }),
+    });
+    const path = '/api/invoices/' + inv.body.data.id + '/bookkeeping';
+    const send = (action: string, revision: number, extra = {}, who = user) =>
+      env.call('POST', path, { user: who, body: { action, revision, ...extra } });
+    await send('prepare', 0);
+    const values = { choices: ['6100'], note: 'reviewed' };
+    await send('save', 1, values);
+    expect((await send('submit', 2)).status).toBe(409);
+    await send('save', 2, { ...values, recoverable: true });
+    expect((await send('submit', 3)).status).toBe(configured ? 200 : 409);
+    expect((await send('approve', 4, {}, org.secondReviewer)).status).toBe(configured ? 200 : 409);
+  }
+});
+it('clears verification after chart edits and refuses unverified posting or export', async () => {
+  const { org, post, senior, user } = await approved();
+  const rows = await env.db.query(
+    "update book_accounts set name='Replacement' where organization_id=$1 and code='6100' returning verified_at",
+    [org.id],
+  );
+  expect(rows[0].verified_at).toBeNull();
+  expect((await post('export', 3, senior, { destination: 'csv' })).status).toBe(409);
+  await post('invalidate', 3, senior, { note: 'new chart' });
+  await post('prepare', 4);
+  await post('save', 5, user, { choices: ['6100'], note: 'cannot bypass' });
+  expect((await post('submit', 6)).status).toBe(409);
+});
+it('serializes competing approvals and exports with fresh request keys', async () => {
+  const { post, org, senior } = await fixture();
+  await post('submit', 1);
+  for (const attempt of [() => post('approve', 2, senior), () => post('export', 3, senior, { destination: 'csv' })]) {
+    const both = await Promise.all([attempt(), attempt()]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+  }
+  expect(await env.db.query('select * from book_exports where organization_id=$1', [org.id])).toHaveLength(1);
 });

@@ -41,7 +41,7 @@ const tabs = [
   'Export History',
 ];
 export async function booksPage(api, open, selection) {
-  const { entries, chart } = await api.get('/api/bookkeeping');
+  const { entries, chart, simulations } = await api.get('/api/bookkeeping');
   const body = h('div'),
     nav = h('div', { class: 'workspace-tools book-tabs', 'aria-label': 'Bookkeeping views' });
   function show(i) {
@@ -58,8 +58,14 @@ export async function booksPage(api, open, selection) {
       return fill(
         body,
         table(
-          ['Code', 'Account', 'Type', 'Source examples'],
-          chart.map((a) => [a.code, a.name, a.kind, a.examples.join(', ') || 'Control account']),
+          ['Code', 'Account', 'Type', 'Verification', 'Source examples'],
+          chart.map((a) => [
+            a.code,
+            a.name,
+            a.kind,
+            a.verified_at ? 'Verified' : 'Required',
+            a.examples.join(', ') || 'Control account',
+          ]),
         ),
       );
     const filtered = entries.filter(
@@ -80,14 +86,16 @@ export async function booksPage(api, open, selection) {
         body,
         table(
           ['Invoice', 'Destination', 'Status', 'Attempts', 'Reference', 'Updated'],
-          filtered.map((e) => [
-            link(e),
-            e.destination,
-            e.export_status,
-            e.attempts,
-            e.receipt,
-            new Date(e.exported_at).toLocaleString(),
-          ]),
+          [...filtered, ...simulations]
+            .sort((a, b) => new Date(b.exported_at) - new Date(a.exported_at))
+            .map((e) => [
+              link(e),
+              e.destination,
+              e.export_status,
+              e.attempts,
+              e.receipt,
+              new Date(e.exported_at).toLocaleString(),
+            ]),
         ),
       );
     fill(
@@ -158,7 +166,13 @@ export function journalPanel(api, invoice, editable) {
       if (!entry)
         return fill(
           content,
-          h('p', {}, 'Suggest ledger accounts from your chart and previously approved entries.'),
+          h(
+            'p',
+            {},
+            !accounts.length
+              ? 'A verified company chart is required. Ask your accounting lead to configure it.'
+              : 'Suggest ledger accounts from your chart and previously approved entries.',
+          ),
           editable ? prepare : 'Invoice is inactive.',
         );
       const { journal: j, note, decision } = entry.snapshot;
@@ -210,16 +224,26 @@ export function journalPanel(api, invoice, editable) {
       });
       reason.value = draft ? note : '';
       const controls = h('div', { class: 'actions book-tabs' });
+      const recoverable = h('input', { type: 'checkbox', checked: !!entry.snapshot.recoverable });
+      const taxed = j.rows.length > j.choices.length + 1;
+      const invalidate =
+        editable && senior && stale && entry.status === 'Approved' && (!delivery || delivery.status === 'Failed');
       const blocked = j.flags.some((f) => f.blocks);
-      if (editable && (stale || entry.status === 'Rejected') && !entry.approved_by) controls.append(prepare);
+      if (invalidate) {
+        reason.placeholder = 'Enter the reason for withdrawing approval';
+        controls.append(action('Invalidate approval', 'invalidate', () => ({ note: reason.value })));
+      } else if (senior && delivery?.destination === 'csv' && delivery.status === 'Exported') {
+        controls.append(action('Download original CSV again', 'download'));
+      } else if (editable && (stale || entry.status === 'Rejected') && !entry.approved_by) controls.append(prepare);
       else if (draft) {
         const save = action('Save changes', 'save', () => ({
+          recoverable: taxed && recoverable.checked,
           choices: choices.map((a) => a.value || null),
           note: reason.value,
         }));
         const submit = action('Submit for approval', 'submit', undefined, true);
-        submit.disabled = blocked || (!!j.flags.length && !note);
-        for (const input of [...choices, reason])
+        submit.disabled = blocked || (taxed && !recoverable.checked) || (!!j.flags.length && !note);
+        for (const input of [...choices, reason, recoverable])
           input.addEventListener('input', () => {
             submit.disabled = true;
             status.textContent = 'Save your changes before submitting.';
@@ -256,10 +280,12 @@ export function journalPanel(api, invoice, editable) {
         draft && j.flags.length > 0 && h('p', {}, 'Resolve blockers and save a note for any remaining review items.'),
         !draft && note && h('p', {}, 'Preparer · ' + note),
         decision && h('p', {}, 'Decision · ' + decision),
-        (draft || (entry.status === 'Pending Approval' && canDecide && !stale && editable)) && reason,
+        draft && taxed && h('label', {}, recoverable, ' All input tax is recoverable under the configured policy'),
+        !draft && taxed && entry.snapshot.recoverable && h('p', {}, 'Preparer confirmed full input tax recovery.'),
+        (invalidate || draft || (entry.status === 'Pending Approval' && canDecide && !stale && editable)) && reason,
         entry.status === 'Approved' &&
           !delivery &&
-          h('p', {}, 'An authorized reviewer can choose one export. Simulations are final and send no data.'),
+          h('p', {}, 'Simulations send no data and leave the approved journal available for export.'),
         delivery && h('p', {}, [delivery.destination, delivery.status, delivery.receipt].filter(Boolean).join(' · ')),
         controls,
       );

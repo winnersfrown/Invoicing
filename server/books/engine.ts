@@ -10,6 +10,8 @@ export type Account = {
   name: string;
   kind: 'expense' | 'inventory' | 'prepaid' | 'asset' | 'tax' | 'payable';
   examples: string[];
+  verified_at: string | Date | null;
+  tax_treatment: 'recoverable' | null;
 };
 export type Past = {
   supplier: string;
@@ -217,10 +219,18 @@ export function draft(
     return { description: l.description, price: l.unit_price, account: code, debit: l.line_total, credit: 0 };
   });
   if (tax != null && tax > 0) {
-    note('Confirm tax treatment and account before submission.', 'Review', false);
+    if (!chart.some((a) => a.kind === 'tax' && a.tax_treatment === 'recoverable'))
+      note('Only explicitly configured fully recoverable input tax is supported.');
+    note(
+      'Verify full input tax recovery. Partial or nonrecoverable tax requires separate allocation.',
+      'Review',
+      false,
+    );
     rows.push({ description: 'Input tax', price: 0, account: control('tax'), debit: tax, credit: 0 });
   }
   rows.push({ description: 'Accounts payable', price: 0, account: control('payable'), debit: 0, credit: total ?? 0 });
+  if (rows.some((r) => !chart.find((a) => a.code === r.account)?.verified_at))
+    note('Verify every posting account in the company chart.');
   const debit = rows.reduce((s, r) => s + r.debit, 0),
     credit = rows.reduce((s, r) => s + r.credit, 0);
   if (

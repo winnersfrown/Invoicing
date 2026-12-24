@@ -1,3 +1,4 @@
+import { demoChart } from '../tests-server/db/demo-chart.ts';
 // Deterministic fictional invoices. Split labels live here, never in the classifier.
 import { strict as assert } from 'node:assert';
 import { setup, invoiceBody, poBody } from '../tests-server/api/helpers.ts';
@@ -143,6 +144,7 @@ try {
     };
     for (const { label, data, expected, rate } of scenarios(split)) {
       const { reviewer: user, secondReviewer: senior, id: org } = await env.newOrg();
+      await demoChart(env.db, org);
       await env.db.query('insert into book_approvers values ($1,$2)', [org, senior]);
       const { supplier_name, currency, lines, tax_amount, total_amount } = data;
       assert.equal(
@@ -184,7 +186,13 @@ try {
         scores.balanced++;
       // Supply a human decision *after* scoring even for ambiguous inputs.
       assert.equal(
-        (await send('save', 1, user, { choices: [label ?? '6600'], note: 'Fixture policy reviewed' })).status,
+        (
+          await send('save', 1, user, {
+            choices: [label ?? '6600'],
+            recoverable: true,
+            note: 'Fixture policy reviewed',
+          })
+        ).status,
         200,
       );
       assert.equal((await send('submit', 2)).status, 200, JSON.stringify(j.flags));
@@ -205,15 +213,22 @@ try {
       );
       assert.equal((await send('prepare', 3)).status, 200);
       assert.equal(
-        (await send('save', 4, user, { choices: [label ?? '6600'], note: 'Rechecked after correction' })).status,
+        (
+          await send('save', 4, user, {
+            choices: [label ?? '6600'],
+            recoverable: true,
+            note: 'Rechecked after correction',
+          })
+        ).status,
         200,
       );
       assert.equal((await send('submit', 5)).status, 200);
       assert.equal((await send('approve', 6, senior)).status, 200);
       const destination = ['csv', 'mock-xero', 'mock-quickbooks'][scores.cases % 3];
-      assert.equal((await send('export', 7, senior, { destination })).status, 200);
+      if (destination !== 'csv') assert.equal((await send('export', 7, senior, { destination })).status, 200);
+      assert.equal((await send('export', 7, senior, { destination: 'csv' })).status, 200);
       scores.exports++;
-      const repeat = await send('export', 8, senior, { destination });
+      const repeat = await send('export', 8, senior, { destination: 'csv' });
       const count = await env.db.query(
         'select request_id from book_exports where organization_id=$1 and invoice_id=$2',
         [org, id],

@@ -191,6 +191,10 @@ export function createRouter(deps: Deps) {
               'select user_id, response, status_code from idempotency_keys where organization_id = $1 and key = $2 and endpoint = $3', [c.orgId, idemKey.data, endpoint]);
             if (prior) {
               if (prior.user_id !== c.userId || prior.response.request_hash !== requestHash) fail('conflict', 'This Idempotency-Key was already used for a different request.');
+              // Recheck the capability before returning any previously generated journal file.
+              if (key === 'POST /api/invoices/:id/bookkeeping' && prior.response.body?.data?.file &&
+                  !(await tx.query('select 1 from book_approvers where organization_id=$1 and user_id=$2',[c.orgId,c.userId])).length)
+                fail('forbidden','Export permission required.');
               replayed = true;
               return { status: prior.status_code, body: prior.response.body };
             }
